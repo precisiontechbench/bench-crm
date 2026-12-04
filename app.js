@@ -175,7 +175,7 @@ function freshDb(){
     vendorCats:{}, secrets:{anthropicKey:'', t:0},
     settings:{ shopName:'Precision Tech Bench', shopLine:'439 Main Street, Carrollton, KY 41008',
       terms:'Please back up your data. We are not responsible for data loss during repair. Devices not picked up within 30 days of notice may be recycled.',
-      closed:['Closed'], done:['Done'], estDone:['Declined','Expired','Converted'], invDone:['Paid','Closed','Void'], svcDone:['Retired'], cogsCats:['Parts and inventory (COGS)'], halfCats:['Meals'], incomeCats:['Services: Labor','Parts: Hardware'], aiModel:DEFAULT_MODEL,
+      closed:['Closed'], done:['Done'], estDone:['Declined','Expired','Converted'], invDone:['Paid','Closed','Void'], svcDone:['Retired'], cogsCats:['Parts and inventory (COGS)'], halfCats:['Meals'], incomeCats:['Services: Labor','Parts: Hardware','Gift certificate'], aiModel:DEFAULT_MODEL,
       followTrigger:['Paid','Closed'], fuEnabled:true, fuDays:14, fuMonths:2, invoiceNote:'Thank you for choosing Precision Tech Bench!',
       leadsUrl:'', leadsKey:'', imported:[], lastSync:'', lastBackup:'', autoLock:30 } };
 }
@@ -205,7 +205,7 @@ function fmt(f, v, depth=0){
   }
 }
 // Income categories for invoice lines. The first one is the default, so a line with no category counts as it.
-const incomeCats = () => { const l = db.settings.incomeCats; return Array.isArray(l) && l.length ? l : ['Services: Labor','Parts: Hardware']; };
+const incomeCats = () => { const l = db.settings.incomeCats; return Array.isArray(l) && l.length ? l : ['Services: Labor','Parts: Hardware','Gift certificate']; };
 const DONE_KEY = {tickets:'closed', followups:'done', estimates:'estDone', invoices:'invDone', services:'svcDone'};
 const isClosed = (ent,r) => DONE_KEY[ent] ? (db.settings[DONE_KEY[ent]] || []).includes(r.data.status) : false;
 const round2 = n => Math.round((+n || 0) * 100) / 100;
@@ -342,6 +342,8 @@ function ensureShape(d){
     for (const r of d.records.expenses || []) if (r.data.category) r.data.category = to(r.data.category);
     d.settings.cogsCats = [...new Set((d.settings.cogsCats || []).map(to))];
   });
+  // Gift certificates and other donated or comped work are entered as a negative line in this category, so they show apart from sales.
+  once('inc_giftcert', () => { const l = d.settings.incomeCats; if (Array.isArray(l) && l.length && !l.includes('Gift certificate')) d.settings.incomeCats = [...l, 'Gift certificate']; });
   return d;
 }
 

@@ -205,7 +205,7 @@ const shot = async (page, name, fullPage = false) => {
     const c = anth.calls[0];
     assert.equal(c.headers['x-api-key'], TEST_KEY); assert.equal(c.model, 'claude-sonnet-5-5');
     assert.match(c.system, /invoices/); assert.match(c.system, /QuickBooks/); assert.match(c.system, /"invoices":\[/); assert.ok(!/Schedule C/.test(c.system));
-    assert.match(c.ask, /every invoice/); assert.match(c.system, /"Services: Labor", "Parts: Hardware"/); assert.match(c.system, /"category":string\|null/);
+    assert.match(c.ask, /every invoice/); assert.match(c.system, /"Services: Labor", "Parts: Hardware", "Gift certificate"/); assert.match(c.system, /"category":string\|null/);
     assert.deepEqual(cspViolations, [], 'CSP blocked something: ' + cspViolations.join('; '));
   });
 
@@ -343,7 +343,7 @@ const shot = async (page, name, fullPage = false) => {
   await step('invoice lines have a category (default Services: Labor); a Parts: Hardware line with a purchased-part expense tied to the invoice', async () => {
     const jane = custs().find(c => c.data.name === 'Jane Doe');
     await go('#/new/invoices'); await page.waitForSelector('#recform');
-    assert.deepEqual(await page.$$eval('.li-c option', os => os.map(o => o.textContent)), ['Services: Labor', 'Parts: Hardware']);
+    assert.deepEqual(await page.$$eval('.li-c option', os => os.map(o => o.textContent)), ['Services: Labor', 'Parts: Hardware', 'Gift certificate']);
     assert.equal(await page.inputValue('.li-c'), 'Services: Labor');
     await page.selectOption('#f_customer', jane.id); await page.selectOption('#f_status', 'Sent');
     await page.fill('.li-d', 'Diagnostics'); await page.fill('.li-p', '50');
@@ -470,7 +470,8 @@ const shot = async (page, name, fullPage = false) => {
     db.schema.invoices.fields.find(f => f.id === 'status').options = ['Draft', 'Sent', 'Paid', 'Closed', 'Void'];
     db.schema.expenses.fields = db.schema.expenses.fields.filter(f => f.id !== 'invoice');
     delete db.schema.income; delete db.records.income; delete db.counters.income;
-    db.meta.mig = db.meta.mig.filter(k => k !== 'inv_scan' && k !== 'exp_invoice');
+    db.meta.mig = db.meta.mig.filter(k => k !== 'inv_scan' && k !== 'exp_invoice' && k !== 'inc_giftcert');
+    db.settings.incomeCats = ['Services: Labor', 'Parts: Hardware', 'Services: Software'];   // a list the owner already customized
     gh.files.set(DATA_PATH, { content: Buffer.from(sealData(db)).toString('base64'), sha: sha1('old' + Date.now()) });
     await page.reload(); await page.fill('input[name=u]', USER); await page.fill('input[name=p]', PASS); await page.click('button[type=submit]');
     await page.waitForSelector('#rail a');
@@ -484,6 +485,31 @@ const shot = async (page, name, fullPage = false) => {
     assert.equal(await page.$$eval('#rows tr[data-href]', r => r.length), before);
     await page.selectOption('[data-in=filter]', 'Closed');
     assert.match(await page.innerText('#rows'), /Jane Doe/);
+  });
+
+  await step('the Gift certificate category is added once to an existing list; a donated certificate is a negative line that nets to the amount owed and shows apart from sales', async () => {
+    await go('#/new/invoices'); await page.waitForSelector('#recform');
+    assert.deepEqual(await page.$$eval('.li-c option', os => os.map(o => o.textContent)), ['Services: Labor', 'Parts: Hardware', 'Services: Software', 'Gift certificate'], 'appended after the owner\'s own categories');
+    assert.equal(await page.inputValue('.li-c'), 'Services: Labor', 'the default category is unchanged');
+    const yr = new Date().getFullYear();
+    const pnlText = async () => { await setPnl(yr + '-01-01', yr + '-12-31', 'accrual'); return page.innerText('#pnlout .pnl'); };
+    const amt = (t, name) => { const m = t.match(new RegExp(name + '\\s+(-?)\\$([\\d,]+\\.\\d\\d)')); return m ? (m[1] ? -1 : 1) * parseFloat(m[2].replace(/,/g, '')) : 0; };
+    const before = await pnlText();
+    const jane = custs().find(c => c.data.name === 'Jane Doe');
+    await go('#/new/invoices'); await page.waitForSelector('#recform');
+    await page.selectOption('#f_customer', jane.id); await page.selectOption('#f_status', 'Sent');
+    await page.fill('.li-d', 'Labor, 3 hr'); await page.fill('.li-p', '150');
+    await page.click('[data-act=line-add]');
+    const rows = await page.$$('.lines tbody tr'), last = rows[rows.length - 1];
+    await (await last.$('.li-d')).fill('Raffle gift certificate (donated)'); await (await last.$('.li-p')).fill('-100'); await (await last.$('.li-c')).selectOption('Gift certificate');
+    await page.click('#recform button[type=submit]'); await settle();
+    const made = storedDb().records.invoices.find(r => (r.data.items || []).some(l => l.c === 'Gift certificate'));
+    assert.ok(made, 'the invoice with the certificate line was saved');
+    assert.equal(+made.data.subtotal, 50, 'the invoice nets to $50 before tax (150 labor less the 100 certificate)');
+    const after = await pnlText();
+    assert.equal(amt(after, 'Services: Labor') - amt(before, 'Services: Labor'), 150, after);
+    assert.equal(amt(after, 'Gift certificate'), -100, 'the certificate is its own negative revenue line: ' + after);
+    assert.equal(+(amt(after, 'Revenue \\(before sales tax\\)') - amt(before, 'Revenue \\(before sales tax\\)')).toFixed(2), 50, 'total revenue rises only by what the customer owes');
   });
 
   await step('no secrets in the console, and nothing outside GitHub/Anthropic was contacted', async () => {
