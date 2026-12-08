@@ -297,6 +297,38 @@ const TODAY = '2026-08-12';   // a Wednesday; the browser clock is frozen here
     assert.deepEqual(cspViolations, [], 'CSP blocked something: ' + cspViolations.join('; '));
   });
 
+  await step('Business miles are an operating expense on the Profit & Loss report; medical, charitable and other-business miles are not', async () => {
+    await trip({ date: '2026-08-11', cat: 'Business', miles: 10, purpose: 'Coffee shop errand' });
+    const id = storedDb().records.mileage.find(r => r.data.purpose === 'Coffee shop errand').id;
+    await go('#/rec/mileage/' + id); await page.waitForSelector('#recform'); await page.selectOption('#f_business', 'Buzzinga Coffee'); await page.click('#recform button[type=submit]'); await settle();
+    const pnl = async (from, to, basis) => {
+      await go('#/pnl'); await page.selectOption('[data-in=pnl][data-k=preset]', 'custom');
+      await page.fill('[data-in=pnl][data-k=from]', from); await page.press('[data-in=pnl][data-k=from]', 'Tab');
+      await page.fill('[data-in=pnl][data-k=to]', to); await page.press('[data-in=pnl][data-k=to]', 'Tab');
+      await page.selectOption('[data-in=pnl][data-k=basis]', basis); await page.waitForTimeout(200);
+      return page.innerText('#pnlout');
+    };
+    for (const basis of ['cash', 'accrual']) {
+      const t = await pnl('2026-07-01', '2026-09-30', basis);
+      // One Business trip in the quarter (10 mi at 76 cents; the 20.5-mile trip was moved to May earlier). The 8 charitable and 30 medical miles and the other business's 10 miles are left out.
+      assert.match(t, /Car and truck \(standard mileage\)\s+\$7\.60/, basis + ': ' + t); assert.match(t, /Total operating expenses\s+\$7\.60/); assert.match(t, /Net profit\s+-\$7\.60/);
+      assert.match(t, /1 business trip in/);
+    }
+    await shot(page, 'mileage-pnl');
+    // the day before the July increase and a day with only a charitable trip
+    const june = await pnl('2026-06-30', '2026-06-30', 'cash'); assert.match(june, /Car and truck \(standard mileage\)\s+\$72\.50/, june);
+    const charity = await pnl('2026-08-05', '2026-08-05', 'cash'); assert.ok(!/Car and truck/.test(charity), 'a period with no Business miles has no mileage row: ' + charity);
+    // month by month, and the CSV
+    await go('#/pnl'); await page.selectOption('[data-in=pnl][data-k=preset]', 'custom');
+    await page.fill('[data-in=pnl][data-k=from]', '2026-06-01'); await page.press('[data-in=pnl][data-k=from]', 'Tab');
+    await page.fill('[data-in=pnl][data-k=to]', '2026-08-31'); await page.press('[data-in=pnl][data-k=to]', 'Tab');
+    await page.check('[data-in=pnl][data-k=monthly]'); await page.waitForTimeout(200);
+    const row = (await page.$$eval('#pnlout table tr', r => r.map(x => x.textContent.replace(/\s+/g, ' ').trim()))).find(x => x.startsWith('Car and truck'));
+    assert.equal(row.replace(/\s+/g, ''), 'Carandtruck(standardmileage)$72.50$0.00$7.60$80.10', row);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-act=pnl-csv]')]);
+    assert.match(fs.readFileSync(await dl.path(), 'utf8'), /Car and truck \(standard mileage\)/);
+  });
+
   await step('the privacy button blurs mileage amounts, and nothing broke in the console', async () => {
     await go('#/list/mileage'); await page.click('#privbtn'); await page.waitForTimeout(300);
     assert.ok(await page.$('body.priv'), 'privacy is on');
