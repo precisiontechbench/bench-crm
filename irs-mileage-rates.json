@@ -1,0 +1,48 @@
+{
+  "source": "https://www.irs.gov/tax-professionals/standard-mileage-rates",
+  "updated": "2026-12-08",
+  "rates": [
+    {
+      "from": "2022-01-01",
+      "business": 58.5,
+      "medical": 18,
+      "charity": 14
+    },
+    {
+      "from": "2022-07-01",
+      "business": 62.5,
+      "medical": 22,
+      "charity": 14
+    },
+    {
+      "from": "2023-01-01",
+      "business": 65.5,
+      "medical": 22,
+      "charity": 14
+    },
+    {
+      "from": "2024-01-01",
+      "business": 67,
+      "medical": 21,
+      "charity": 14
+    },
+    {
+      "from": "2025-01-01",
+      "business": 70,
+      "medical": 21,
+      "charity": 14
+    },
+    {
+      "from": "2026-01-01",
+      "business": 72.5,
+      "medical": 20.5,
+      "charity": 14
+    },
+    {
+      "from": "2026-07-01",
+      "business": 76,
+      "medical": 23.5,
+      "charity": 14
+    }
+  ]
+}

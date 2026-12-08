@@ -1,0 +1,30 @@
+name: IRS mileage rates
+
+# Copies the IRS standard mileage rates into irs-mileage-rates.json once a week, which is the file the CRM reads.
+# It only commits when a rate has changed, and it stops without changing anything if the IRS page looks different than expected.
+on:
+  schedule:
+    - cron: '23 14 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/update-mileage-rates.js
+      - name: Commit if the rates changed
+        run: |
+          if [ -n "$(git status --porcelain irs-mileage-rates.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add irs-mileage-rates.json
+            git commit -m "Update IRS standard mileage rates"
+            git push
+          fi
