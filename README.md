@@ -64,6 +64,16 @@ Invoices has three tabs: **All invoices**, **Scan invoices**, **Needs review**. 
 
 **Tips for a big import.** Files are scanned one at a time and every PDF is sent to Anthropic, so a large import takes a while and uses your API credit. A PDF holding many invoices is fine (up to 40 per file; split it if the scanner says it is too big). Start with a small batch to check the results, and keep the monthly spend limit on the key.
 
+## Mileage (IRS standard mileage rates)
+
+**Expenses > Mileage** is a trip log priced at the IRS standard mileage rate. Add each trip with **New trip**: date, category (Business, Medical or moving, Charitable), business purpose, from and to, miles, and optionally the customer. The **rate per mile** (in cents) is filled in from the IRS rate for that date and category, and the deduction is miles times rate. Each trip keeps the rate it was saved with, so a new IRS rate never changes older trips. A date before 2022, or a rate you want to set yourself, can be typed into the rate box; a typed rate is not overwritten when you change the date.
+
+**Search.** Pick **Today, Yesterday, A single day, This week, Last week, This month, Last month, This quarter, Last quarter, This 6-month block** (Jan-Jun or Jul-Dec), **Last 6-month block, Last 6 months, Year to date, Last year** or **Custom range**. The From and To boxes always show the dates being searched, and changing either one turns it into a custom range. The category filter and search box combine with the dates. Totals by category (trips, miles, deduction) sit above the list, and **Export CSV** gives exactly what is on screen, oldest first, with a total row.
+
+Only Business miles are a Schedule C car and truck deduction. Medical and charitable miles are itemized deductions with their own limits, and the standard rate cannot be used with some vehicle choices, so have your CPA confirm how to use this log. Mileage is a separate log: it is **not** added to the Profit & Loss report.
+
+**Keeping the IRS rates current.** The IRS has changed the rate in the middle of a year before (it did in July 2026: business 72.5 to 76 cents), so rates are stored by the date they took effect. A browser cannot read irs.gov directly, so a GitHub Action (`.github/workflows/mileage-rates.yml`) runs every Monday, reads the IRS rates table with `scripts/update-mileage-rates.js`, and commits `irs-mileage-rates.json` only when a rate changed. The CRM reads that file about once a day (at sign-in, and every hour it stays open) and whenever you press **Check now** on the Mileage page, and saves any new rates in your encrypted data. If the file is missing, damaged or has nonsense numbers, it is ignored and the saved rates keep working; the script also refuses to write anything if the IRS page stops looking like a rates table, and the Action then shows as failed in GitHub. You can run it by hand from the repository's Actions tab (**Run workflow**). The built-in rates in `app.js` (`IRS_RATES`) are the starting point. `connect-src` in the page's Content Security Policy now also allows `'self'` for this one file.
+
 ## Setup
 
 1. Deploy as before (GitHub Pages) and sign in. No change to `config.js` is needed.
@@ -83,6 +93,8 @@ Invoices has three tabs: **All invoices**, **Scan invoices**, **Needs review**. 
 `connect-src` now also allows `https://api.anthropic.com` and nothing else new. The PDF viewer needs `frame-src blob:` so the browser can show the decrypted PDF in an iframe; it only allows frames from blob URLs this page created.
 
 ## Tests
+
+`tests/mileage.test.js` covers the Mileage tracker: an older data file gaining it, the rate for a date (including the July 2026 change), the trip form, every date search, category and text search, totals, CSV, the rates-file check and its failure cases, and the once-a-day check. `tests/mileage-rates.test.js` tests the IRS page reader offline against a saved copy of the real table. Run them with `node mileage.test.js` and `node mileage-rates.test.js`.
 
 `tests/invoices.test.js` does the same for the invoice scanner: auto-post and review rules, customer matching and creation, duplicates, encrypted PDF storage, no follow-ups, review edits and approval, Profit & Loss, and upgrading an older data file. Run it with `node invoices.test.js`.
 

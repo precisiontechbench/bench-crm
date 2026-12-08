@@ -1,7 +1,7 @@
 {
   "name": "bench-crm-tests",
   "private": true,
-  "description": "Playwright end-to-end tests for the Expenses ledger, AI receipt scanner and AI invoice scanner (GitHub and Anthropic are mocked).",
-  "scripts": { "test": "node expenses.test.js && node invoices.test.js", "fixtures": "python3 make_fixtures.py" },
+  "description": "Playwright end-to-end tests for the Expenses ledger, AI receipt scanner, AI invoice scanner and Mileage tracker (GitHub and Anthropic are mocked), plus an offline test of the IRS rate reader.",
+  "scripts": { "test": "node mileage-rates.test.js && node expenses.test.js && node invoices.test.js && node mileage.test.js", "fixtures": "python3 make_fixtures.py" },
   "devDependencies": { "playwright": "^1.56.0" }
 }

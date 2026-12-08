@@ -2,7 +2,7 @@
 (() => {
 'use strict';
 const KEY = 'ptb-bench-crm';
-const ENTS = ['customers','assets','tickets','estimates','invoices','services','expenses','followups','income','passwords'];
+const ENTS = ['customers','assets','tickets','estimates','invoices','services','expenses','followups','income','passwords','mileage'];
 const $ = (s, el=document) => el.querySelector(s);
 const $$ = (s, el=document) => [...el.querySelectorAll(s)];
 const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -15,6 +15,15 @@ const SCHED_C = ['Advertising','Car and truck','Contract labor','Insurance','Leg
 const OLD_EXP_CATS = ['Parts & inventory','Tools & equipment','Software & subscriptions','Shipping & freight','Advertising & marketing','Rent & utilities','Phone & internet','Insurance','Vehicle & fuel','Office supplies','Professional services','Licenses & fees','Training','Meals','Taxes','Other'];
 const OLD_TO_SCHED_C = {'Parts & inventory':'Parts and inventory (COGS)','Tools & equipment':'Supplies','Software & subscriptions':'Software and subscriptions','Shipping & freight':'Other','Advertising & marketing':'Advertising','Rent & utilities':'Rent or lease','Phone & internet':'Utilities','Vehicle & fuel':'Car and truck','Office supplies':'Office expense','Professional services':'Legal and professional','Licenses & fees':'Taxes and licenses','Training':'Other','Taxes':'Taxes and licenses'};
 const BUSINESSES = ['Precision Tech Bench','Buzzinga Coffee'];
+// IRS standard mileage rates, in cents per mile, by the date each took effect. These are the built-in rates; the rates file kept
+// by the weekly IRS check (irs-mileage-rates.json) replaces them when it has newer ones. The IRS has changed the rate mid-year before.
+const MILE_CATS = ['Business','Medical or moving','Charitable'];
+const MILE_KEY = {'Business':'business', 'Medical or moving':'medical', 'Charitable':'charity'};
+const IRS_RATES = [
+  {from:'2022-01-01', business:58.5, medical:18, charity:14}, {from:'2022-07-01', business:62.5, medical:22, charity:14},
+  {from:'2023-01-01', business:65.5, medical:22, charity:14}, {from:'2024-01-01', business:67, medical:21, charity:14},
+  {from:'2025-01-01', business:70, medical:21, charity:14}, {from:'2026-01-01', business:72.5, medical:20.5, charity:14},
+  {from:'2026-07-01', business:76, medical:23.5, charity:14}];
 const DEFAULT_MODEL = 'claude-sonnet-5-5';
 const CPA_NOTE = 'Tax categories are suggestions only (they follow IRS Schedule C). Have your CPA confirm them before you file.';
 const FIELD_TYPES = {text:'Short text', textarea:'Long text', number:'Number', currency:'Money', date:'Date', select:'Dropdown', checkbox:'Checkbox', phone:'Phone', email:'Email', url:'Web link', relation:'Link to record', lineitems:'Line items', secret:'Hidden text (password)'};
@@ -130,6 +139,18 @@ const DEFAULT_SCHEMA = {
     F('payment_method','Received by','select',{options:['Check','Bank transfer','Cash','Zelle','Other']}),
     F('reference','Check or reference number','text'),
     F('notes','Notes','textarea')]},
+  mileage:{label:'Mileage', singular:'Trip', prefix:'MI', fields:[
+    F('date','Date','date',{required:true,list:true,locked:true,default:'today'}),
+    F('category','Category','select',{required:true,list:true,locked:true,default:'Business',options:MILE_CATS,hint:'The three IRS standard mileage rate categories. Only Business miles go on Schedule C; medical and charitable miles are itemized deductions, so ask your CPA.'}),
+    F('purpose','Business purpose','text',{list:true,title:true,hint:'Why you drove, such as a customer visit or a parts run. The IRS expects a purpose for every trip.'}),
+    F('from','From','text'),
+    F('to','To','text'),
+    F('miles','Miles','number',{required:true,list:true,locked:true,hint:'Total miles driven on this trip. Enter both directions for a round trip.'}),
+    F('rate','Rate per mile (cents)','number',{list:true,locked:true,hint:'Filled in from the IRS standard mileage rate for this date and category. It is kept on the trip, so a later rate change never alters old trips.'}),
+    F('deduction','Deduction','currency',{calc:true,locked:true,list:true}),
+    F('customer','Customer','relation',{target:'customers',hint:'Optional.'}),
+    F('business','Business','select',{default:BUSINESSES[0],options:BUSINESSES}),
+    F('notes','Notes','textarea')]},
   passwords:{label:'Passwords', singular:'Login', prefix:'PW', fields:[
     F('site','Site or app','text',{required:true,list:true,title:true,locked:true}),
     F('url','Website address','url',{hint:'The login page, so the Open site button can take you there.'}),
@@ -169,8 +190,8 @@ const icon = k => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON[
 /* ---------- storage ---------- */
 function freshDb(){
   return { v:1, schema:clone(DEFAULT_SCHEMA),
-    records:{customers:[],assets:[],tickets:[],estimates:[],invoices:[],services:[],expenses:[],followups:[],income:[],passwords:[]},
-    counters:{customers:1000,assets:1000,tickets:1000,estimates:1000,invoices:1000,services:1000,expenses:1000,followups:1000,income:1000,passwords:1000},
+    records:{customers:[],assets:[],tickets:[],estimates:[],invoices:[],services:[],expenses:[],followups:[],income:[],passwords:[],mileage:[]},
+    counters:{customers:1000,assets:1000,tickets:1000,estimates:1000,invoices:1000,services:1000,expenses:1000,followups:1000,income:1000,passwords:1000,mileage:1000},
     meta:{updated:0, configUpdated:0, mig:['phone_mobile','fu_invoice','inv_terms','exp_ledger','exp_schedc','inv_scan','exp_invoice']},
     vendorCats:{}, secrets:{anthropicKey:'', t:0},
     settings:{ shopName:'Precision Tech Bench', shopLine:'439 Main Street, Carrollton, KY 41008',
@@ -240,6 +261,7 @@ function cell(ent, f, r){
     if (f.id==='category' && v && halfCats().includes(v)) return `${h(v)} <span class="pill" style="--pc:var(--warn)" title="Only half of this is deductible">50%</span>`;
     if (f.id==='pdf' && r.pdf) return `<a href="#/expenses/pdf/${r.id}" title="${h(v || 'View the original PDF')}">View PDF</a>`;
   }
+  if (ent==='mileage' && f.id==='rate' && v !== undefined && v !== '') return h(fmtCents(v));
   if (ent==='invoices' && f.id==='pdf' && r.pdf) return `<a href="#/invoices/pdf/${r.id}" title="${h(v || 'View the original PDF')}">View PDF</a>`;
   if (f.type==='select' && (f.id==='status' || f.id==='priority')) return pill(v);
   if (ent==='customers' && f.id==='phone' && v && r.data.phone_mobile) return h(fmt(f, v)) + ' <span class="meta">cell</span>';
@@ -466,6 +488,7 @@ async function startSession(secret){
   lastPull = Date.now(); lockNote = '';
   if (dirty) schedulePush(200); else setSync('saved');
   armIdle(); if (!location.hash) location.hash = '#/'; route(); setSync(syncState.s, syncState.msg);
+  setTimeout(maybeCheckRates, 2500);
 }
 async function lock(note){
   if (!sess) return;
@@ -587,8 +610,8 @@ async function doSecurity(form){
 
 /* ---------- navigation ---------- */
 function renderRail(active){
-  if (active === 'income') active = 'expenses';
-  const items = [['bench','#/','Bench'], ...ENTS.filter(e => e !== 'income').map(e => [e, '#/list/'+e, sch(e).label]), ['settings','#/settings','Settings']];
+  if (active === 'income' || active === 'mileage') active = 'expenses';
+  const items = [['bench','#/','Bench'], ...ENTS.filter(e => e !== 'income' && e !== 'mileage').map(e => [e, '#/list/'+e, sch(e).label]), ['settings','#/settings','Settings']];
   $('#rail').innerHTML = `<div class="brand"><b>Bench CRM</b><span>${h(db.settings.shopName)}</span></div>` +
     items.map(([k,href,lab]) => `<a href="${href}" ${k===active?'aria-current="page"':''}>${icon(k)}<span>${h(lab)}</span></a>`).join('') +
     `<div class="spacer"></div><div class="syncstat" id="syncstat" aria-live="polite"></div><div class="keys"><kbd>N</kbd>new<br><kbd>/</kbd>search<br><kbd>Ctrl</kbd><kbd>S</kbd>save<br><kbd>Alt</kbd><kbd>1</kbd>–<kbd>9</kbd>sections</div><button data-act="lock">Lock</button>`;
@@ -661,11 +684,12 @@ function viewBench(){
 
 /* ---------- lists ---------- */
 const ui = { q:{}, sort:{}, filter:{ tickets:'__open', followups:'__open', services:'__open' } };
-ui.sort.expenses = {k:'date', dir:-1}; ui.sort.income = {k:'date', dir:-1};
+ui.sort.expenses = {k:'date', dir:-1}; ui.sort.income = {k:'date', dir:-1}; ui.sort.mileage = {k:'date', dir:-1};
 function viewList(ent){
   const sc = sch(ent); const cols = sc.fields.filter(f => f.list);
   if (ent === 'expenses') return viewLedger();
   if (ent === 'income') return viewIncome();
+  if (ent === 'mileage') return viewMileage();
   const sf = sc.fields.find(f => f.id==='status' && f.type==='select');
   const s = ui.sort[ent] || {k:'no', dir:-1};
   const fv = ui.filter[ent] || '';
@@ -689,11 +713,11 @@ function listTable(ent){
 // Rows after the search box, filters and sort. The expense ledger and its CSV export share this.
 function listRows(ent){
   const sc = sch(ent);
-  let rows = ent === 'expenses' ? expFiltered() : ent === 'income' ? incFiltered() : db.records[ent].slice();
+  let rows = ent === 'expenses' ? expFiltered() : ent === 'income' ? incFiltered() : ent === 'mileage' ? milFiltered() : db.records[ent].slice();
   const q = (ui.q[ent]||'').toLowerCase().trim();
   if (q) rows = rows.filter(r => (tagOf(ent,r) + ' ' + sc.fields.map(f => fmt(f, r.data[f.id])).join(' ') + ' ' + digits(r.data.phone)).toLowerCase().includes(q));
   const fv = ui.filter[ent];
-  if (ent !== 'expenses' && ent !== 'income'){ if (fv === '__open') rows = rows.filter(r => !isClosed(ent, r)); else if (fv) rows = rows.filter(r => r.data.status === fv); }
+  if (ent !== 'expenses' && ent !== 'income' && ent !== 'mileage'){ if (fv === '__open') rows = rows.filter(r => !isClosed(ent, r)); else if (fv) rows = rows.filter(r => r.data.status === fv); }
   if (ent === 'invoices') rows = filterInvoices(rows);
   const s = ui.sort[ent] || {k:'no', dir:-1};
   const f = fld(ent, s.k);
@@ -712,6 +736,7 @@ function fillRows(ent){
   const rows = listRows(ent);
   if (ent === 'expenses') fillExpSummary(rows);
   if (ent === 'income') fillIncSummary(rows);
+  if (ent === 'mileage') fillMilSummary(rows);
   const sum = ent === 'invoices' ? $('#rowsum') : null; if (sum){
     const tot = k => money(rows.reduce((a,r) => a + (+r.data[k] || 0), 0));
     sum.textContent = rows.length ? ` · showing ${rows.length}: billed ${tot('total')}, balance due ${tot('balance')}` : '';
@@ -984,7 +1009,7 @@ function viewRecord(ent, id, prefill={}){
           ${r ? `<button class="btn danger" type="button" data-act="del-rec" data-ent="${ent}" data-id="${r.id}">Delete</button>` : ''}</div>
       </form>${related}</div>`;
 }
-function afterForm(){ const form = $('#recform'); if (!form) return; refilter(form); recalc(form); if (!form.dataset.id) form.querySelector('input,select,textarea')?.focus(); }
+function afterForm(){ const form = $('#recform'); if (!form) return; refilter(form); recalc(form); if (form.dataset.ent === 'mileage') mileFormInit(form); if (!form.dataset.id) form.querySelector('input,select,textarea')?.focus(); }
 function refilter(form){
   const ent = form.dataset.ent; const rels = sch(ent).fields.filter(f => f.type==='relation');
   for (const f of rels){
@@ -1028,6 +1053,12 @@ function saveRecord(form){
     if (fld(ent,'paid_date') && !data.paid_date) data.paid_date = today();
   }
   computeTotals(ent, data);
+  if (ent === 'mileage'){
+    if (!(data.miles > 0)){ toast('Miles must be more than zero.'); form.elements.f_miles.focus(); return; }
+    if (data.rate === undefined){ const r = mileRate(data.date, data.category); if (r != null) data.rate = r; }
+    if (!(data.rate > 0)){ toast('There is no IRS rate on file for that date. Enter the rate per mile in cents.'); form.elements.f_rate.focus(); return; }
+    data.deduction = round2(data.miles * data.rate / 100);
+  }
   const sfs = sc.fields.filter(f => f.type === 'secret');
   if (sfs.length){   // a password left alone keeps its saved value; changing one stamps the date
     const was = id && find(ent, id); let changed = false;
@@ -1260,6 +1291,10 @@ function presetRange(preset, from, to){
     case 'next7': return [t, shiftDate(t, {days:7})];
     case 'next30': return [t, shiftDate(t, {days:30})];
     case 'week': return [wk, shiftDate(wk, {days:6})];
+    case 'lastweek': { const s = shiftDate(wk, {days:-7}); return [s, shiftDate(s, {days:6})]; }
+    case 'half': { const s = ms(y, m <= 6 ? 1 : 7); return [s, shiftDate(s, {months:6, days:-1})]; }   // calendar 6-month blocks: Jan-Jun and Jul-Dec
+    case 'lasthalf': { const s = shiftDate(ms(y, m <= 6 ? 1 : 7), {months:-6}); return [s, shiftDate(s, {months:6, days:-1})]; }
+    case 'last6': return [shiftDate(t, {months:-6, days:1}), t];
     case 'month': return [ms(y,m), monthEnd(ms(y,m))];
     case 'lastmonth': { const s = shiftDate(ms(y,m), {months:-1}); return [s, monthEnd(s)]; }
     case 'quarter': return [qs, shiftDate(qs, {months:3, days:-1})];
@@ -1434,7 +1469,7 @@ function expFiltered(){
 const expTabs = cur => {
   const n = db ? pendingRows().length : 0;
   return `<nav class="tabs" aria-label="Expenses"><a href="#/list/expenses" ${cur==='list'?'aria-current="page"':''}>Ledger</a><a href="#/expenses/scan" ${cur==='scan'?'aria-current="page"':''}>Scan receipts</a>
-    <a href="#/expenses/review" ${cur==='review'?'aria-current="page"':''}>Needs review${n ? ` <span class="count">${n}</span>` : ''}</a><a href="#/list/income" ${cur==='income'?'aria-current="page"':''}>Other income</a><a href="#/pnl" ${cur==='pnl'?'aria-current="page"':''}>Profit &amp; Loss</a></nav>`;
+    <a href="#/expenses/review" ${cur==='review'?'aria-current="page"':''}>Needs review${n ? ` <span class="count">${n}</span>` : ''}</a><a href="#/list/income" ${cur==='income'?'aria-current="page"':''}>Other income</a><a href="#/list/mileage" ${cur==='mileage'?'aria-current="page"':''}>Mileage</a><a href="#/pnl" ${cur==='pnl'?'aria-current="page"':''}>Profit &amp; Loss</a></nav>`;
 };
 function viewLedger(){
   const sc = sch('expenses'), cat = fld('expenses','category'), biz = fld('expenses','business');
@@ -1514,6 +1549,118 @@ function incCsv(){
     ...rows.map(r => { const D = r.data; return [D.date || '', D.source || '', D.description || '', D.category || '', incBiz(r), +D.amount || 0, D.payment_method || '', D.reference || '', D.notes || '', tagOf('income', r)]; })];
   download(`other-income-${today()}.csv`, '﻿' + lines.map(l => l.map(csvCell).join(',')).join('\r\n'), 'text/csv');
 }
+
+/* mileage: trips logged at the IRS standard mileage rate */
+const mlf = {preset:'all', from:'', to:'', cat:''};
+const MRANGES = [['all','All dates'],['today','Today'],['yesterday','Yesterday'],['day','A single day'],['week','This week'],['lastweek','Last week'],['month','This month'],['lastmonth','Last month'],
+  ['quarter','This quarter'],['lastquarter','Last quarter'],['half','This 6-month block (Jan-Jun or Jul-Dec)'],['lasthalf','Last 6-month block'],['last6','Last 6 months'],['ytd','Year to date'],['lastyear','Last year'],['custom','Custom range']];
+const RATE_CHK = 'ptb-bench-crm-rate-check', RATES_URL = 'irs-mileage-rates.json';
+const fmtCents = v => (+v).toLocaleString('en-US', {maximumFractionDigits:3}) + '¢';
+const validMileRate = r => !!r && /^\d{4}-\d{2}-\d{2}$/.test(r.from) && ['business','medical','charity'].every(k => typeof r[k] === 'number' && r[k] > 0 && r[k] < 300);
+// Built-in rates, replaced by whatever the IRS check has saved. Sorted by the date each rate took effect.
+function mileRates(){
+  const m = new Map(IRS_RATES.map(r => [r.from, r]));
+  for (const r of (db && db.settings.mileageRates) || []) if (validMileRate(r)) m.set(r.from, r);
+  return [...m.values()].sort((a, b) => a.from.localeCompare(b.from));
+}
+// The rate in force on a date: the newest entry that started on or before it. Returns null when the date is before every known rate.
+function mileRate(date, cat){
+  const list = mileRates(), d = date || today(); if (!list.length || d < list[0].from) return null;
+  let pick = list[0]; for (const r of list) if (r.from <= d) pick = r;
+  return pick[MILE_KEY[cat] || 'business'];
+}
+const milRange = () => mlf.preset === 'custom' || mlf.preset === 'day' ? [mlf.from, mlf.to] : presetRange(mlf.preset, '', '');
+function milFiltered(){
+  const [from, to] = milRange();
+  let rows = db.records.mileage.slice();
+  if (from || to) rows = rows.filter(r => r.data.date && (!from || r.data.date >= from) && (!to || r.data.date <= to));
+  if (mlf.cat) rows = rows.filter(r => r.data.category === mlf.cat);
+  return rows;
+}
+function ratesPanel(){
+  const t = today(), now = [['Business','business'], ['Medical or moving','medical'], ['Charitable','charity']].map(([l, k]) => `${l} <b>${h(fmtCents(mileRate(t, l) ?? 0))}</b>`).join(' · ');
+  let chk = null; try { chk = JSON.parse(localStorage.getItem(RATE_CHK) || 'null'); } catch(e) {}
+  const list = mileRates().slice().reverse();
+  return `<div class="panel" style="padding:.7rem .9rem; margin-bottom:1rem"><div class="row" style="justify-content:space-between; gap:.6rem"><div><b>IRS standard mileage rates today:</b> ${now}<br>
+      <span class="meta">${chk ? `Checked ${h(new Date(chk.at).toLocaleString())}. ${h(chk.msg)}` : 'Not checked yet on this computer.'} The app checks about once a day, and a weekly job keeps the IRS rates file current.</span></div>
+      <button class="btn small" data-act="mil-rates">Check now</button></div>
+    <details style="margin-top:.5rem"><summary class="meta" style="cursor:pointer">All rates the app knows (cents per mile)</summary>
+      <table class="pnl" style="margin-top:.4rem"><thead><tr><th>In effect from</th><th>Business</th><th>Medical or moving</th><th>Charitable</th></tr></thead><tbody>
+      ${list.map(r => `<tr><td>${h(fmt({type:'date'}, r.from))}</td><td>${h(fmtCents(r.business))}</td><td>${h(fmtCents(r.medical))}</td><td>${h(fmtCents(r.charity))}</td></tr>`).join('')}</tbody></table>
+      <p class="meta" style="margin-top:.4rem">Each trip keeps the rate that applied on its own date, so a new IRS rate never changes older trips.</p></details></div>`;
+}
+function viewMileage(){
+  const sc = sch('mileage'), [from, to] = milRange(), day = mlf.preset === 'day';
+  return `${expTabs('mileage')}<div class="head"><div><h1>${h(sc.label)}</h1><p>Trips at the IRS standard mileage rate. Each trip is priced from the rate in force on its date.<span id="rowsum"></span></p></div>
+    <div class="row"><button class="btn small" data-act="mil-csv">Export CSV</button><a class="btn small" href="#/fields/mileage">Edit fields</a><a class="btn primary" href="#/new/mileage">New trip</a></div></div>
+    ${ratesPanel()}
+    <div class="toolbar"><input type="search" placeholder="Search trips" aria-label="Search" data-in="search" data-ent="mileage" value="${h(ui.q.mileage||'')}">
+      <select data-in="mlf" data-k="preset" aria-label="Dates">${MRANGES.map(([v,l]) => `<option value="${v}" ${mlf.preset===v?'selected':''}>${l}</option>`).join('')}</select>
+      ${day ? `<input type="date" data-in="mlf" data-k="day" value="${h(mlf.from)}" aria-label="Day" style="width:auto">`
+        : `<input type="date" data-in="mlf" data-k="from" value="${h(from)}" aria-label="From date" style="width:auto"><input type="date" data-in="mlf" data-k="to" value="${h(to)}" aria-label="To date" style="width:auto">`}
+      <select data-in="mlf" data-k="cat" aria-label="Category"><option value="">All categories</option>${MILE_CATS.map(o => `<option ${mlf.cat===o?'selected':''}>${h(o)}</option>`).join('')}</select></div>
+    <div id="milsum"></div>${listTable('mileage')}`;
+}
+function milTotals(rows){
+  const by = {};
+  for (const r of rows){ const c = r.data.category || 'Uncategorized', b = by[c] || (by[c] = {n:0, miles:0, ded:0}); b.n++; b.miles += +r.data.miles || 0; b.ded += +r.data.deduction || 0; }
+  return MILE_CATS.filter(c => by[c]).concat(Object.keys(by).filter(c => !MILE_CATS.includes(c))).map(c => [c, by[c]]);
+}
+function fillMilSummary(rows){
+  const el = $('#milsum'); if (!el) return;
+  const by = milTotals(rows), miles = rows.reduce((a, r) => a + (+r.data.miles || 0), 0), ded = rows.reduce((a, r) => a + (+r.data.deduction || 0), 0);
+  const sum = $('#rowsum'); if (sum) sum.textContent = rows.length ? ` Showing ${plural(rows.length, 'trip')}, ${round2(miles).toLocaleString('en-US')} miles, ${money(ded)}.` : '';
+  el.innerHTML = rows.length ? `<div class="panel pnlwrap" style="margin-bottom:1rem"><table class="pnl"><thead><tr><th>Totals by category</th><th>Trips</th><th>Miles</th><th>Deduction</th></tr></thead><tbody>
+      ${by.map(([c, b]) => `<tr><td>${h(c)}</td><td>${b.n}</td><td>${round2(b.miles).toLocaleString('en-US')}</td><td>${money(b.ded)}</td></tr>`).join('')}
+      <tr class="total"><td>All shown</td><td>${rows.length}</td><td>${round2(miles).toLocaleString('en-US')}</td><td>${money(ded)}</td></tr></tbody></table>
+      <p class="meta" style="margin:.5rem .6rem">Only Business miles are a Schedule C car and truck deduction. Medical and charitable miles are itemized deductions with their own limits. Keep this log, and have your CPA confirm how it is used.</p></div>` : '';
+}
+function milCsv(){
+  const rows = listRows('mileage').sort((a, b) => String(a.data.date || '').localeCompare(String(b.data.date || '')) || a.no - b.no);
+  if (!rows.length){ toast('No trips match the current filters'); return; }
+  const miles = rows.reduce((a, r) => a + (+r.data.miles || 0), 0), ded = rows.reduce((a, r) => a + (+r.data.deduction || 0), 0);
+  const lines = [['Date','Category','Business purpose','From','To','Customer','Business','Miles','Rate (cents per mile)','Deduction','Notes','Record'],
+    ...rows.map(r => { const D = r.data; return [D.date || '', D.category || '', D.purpose || '', D.from || '', D.to || '', D.customer ? label('customers', find('customers', D.customer)) : '', D.business || shopBiz(), +D.miles || 0, D.rate !== undefined ? +D.rate : '', +D.deduction || 0, D.notes || '', tagOf('mileage', r)]; }),
+    ['Total', '', '', '', '', '', '', round2(miles), '', round2(ded), '', '']];
+  download(`mileage-${today()}.csv`, '﻿' + lines.map(l => l.map(csvCell).join(',')).join('\r\n'), 'text/csv');
+}
+// Trip form: the rate follows the date and category until you type your own, and the deduction follows miles and rate.
+function mileForm(form, t){
+  const el = n => form.elements['f_' + n];
+  if (t && t.name === 'f_rate') form.dataset.manual = '1';
+  if (t && (t.name === 'f_date' || t.name === 'f_category') && !form.dataset.manual){ const r = mileRate(el('date').value, el('category').value); el('rate').value = r == null ? '' : r; }
+  el('deduction').value = round2((+el('miles').value || 0) * (+el('rate').value || 0) / 100).toFixed(2);
+}
+function mileFormInit(form){
+  const el = n => form.elements['f_' + n], auto = mileRate(el('date').value, el('category').value);
+  if (!form.dataset.id) el('rate').value = auto == null ? '' : auto;
+  else if (el('rate').value !== '' && auto != null && +el('rate').value !== auto) form.dataset.manual = '1';   // a rate you typed earlier is not overwritten
+  mileForm(form, null);
+}
+// The browser cannot read irs.gov itself, so a weekly job copies the rates from the IRS page into irs-mileage-rates.json next to the app.
+async function checkIrsRates(manual){
+  if (!db) return;
+  let msg;
+  try {
+    const res = await fetch(RATES_URL, {cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer'});
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const j = await res.json();
+    const list = (Array.isArray(j.rates) ? j.rates : []).filter(validMileRate).map(r => ({from:r.from, business:r.business, medical:r.medical, charity:r.charity})).sort((a, b) => a.from.localeCompare(b.from));
+    if (!list.length) throw new Error('the file has no usable rates');
+    const same = JSON.stringify(list) === JSON.stringify(db.settings.mileageRates || []);
+    if (!same){ db.settings.mileageRates = list; save(); }
+    msg = same ? 'The IRS rates are up to date.' : 'The IRS rates were updated.';
+  } catch(e){ msg = `The IRS rate file could not be read (${e.message}). The saved rates are still used.`; }
+  try { localStorage.setItem(RATE_CHK, JSON.stringify({at:Date.now(), msg})); } catch(e) {}
+  if (manual) toast(msg);
+  if (db && /^#\/list\/mileage/.test(location.hash)) route();
+}
+function maybeCheckRates(){
+  if (!sess || !db) return;
+  let at = 0; try { at = (JSON.parse(localStorage.getItem(RATE_CHK) || 'null') || {}).at || 0; } catch(e) {}
+  if (Date.now() - at > 22 * 3600e3) checkIrsRates(false);
+}
+setInterval(maybeCheckRates, 3600e3);
 
 /* encrypted PDF storage: <data folder>/receipts/<id>.pdf.enc in the private data repository */
 const PDF_AAD = TE.encode('ptb-bench-crm:receipt:v1');
@@ -2250,6 +2397,8 @@ document.addEventListener('click', e => {
   else if (act === 'pnl-csv') pnlCsv();
   else if (act === 'exp-csv') expCsv();
   else if (act === 'inc-csv') incCsv();
+  else if (act === 'mil-csv') milCsv();
+  else if (act === 'mil-rates'){ t.disabled = true; checkIrsRates(true); }
   else if (act === 'exp-cat-csv') expCatCsv();
   else if (act === 'scan-pick') $('#scanfiles')?.click();
   else if (act === 'scan-retry'){ const it = scan.items.find(x => x.id === t.dataset.id); if (it){ Object.assign(it, {state:'queued', pct:0, msg:'Waiting in line'}); renderScan(); scanPump(); } }
@@ -2321,6 +2470,7 @@ document.addEventListener('input', e => {
   if (t.dataset.in === 'search'){ ui.q[t.dataset.ent] = t.value; fillRows(t.dataset.ent); }
   if (t.dataset.in === 'invname'){ ui.inv.name = t.value; fillRows('invoices'); }
   if (t.matches('.lines .li-d')) applyService(t.closest('tr'));
+  if (t.closest('#recform[data-ent=mileage]')) mileForm(t.closest('#recform'), t);
   const form = t.closest('#recform, #revform[data-ent]'); if (form && (t.closest('.lines') || t.name === 'f_tax_rate' || t.name === 'f_amount_paid')) recalc(form);
 });
 document.addEventListener('change', e => {
@@ -2350,6 +2500,12 @@ document.addEventListener('change', e => {
     case 'inccats': { const l = [...new Set(t.value.split(/[,\n]/).map(x => x.trim()).filter(Boolean))];
       if (l.length){ db.settings.incomeCats = l; save(); toast('Saved'); } else toast('Keep at least one income category.'); route(); break; }
     case 'inf': inf[k] = t.value; route(); break;
+    case 'mlf': {
+      if (k === 'preset'){ const cur = milRange(); mlf.preset = t.value; if (t.value === 'day') mlf.from = mlf.to = today(); else if (t.value === 'custom'){ mlf.from = cur[0]; mlf.to = cur[1]; } }
+      else if (k === 'day'){ mlf.from = mlf.to = t.value; }
+      else if (k === 'from' || k === 'to'){ const cur = milRange(); mlf.from = cur[0]; mlf.to = cur[1]; mlf.preset = 'custom'; mlf[k] = t.value; }
+      else mlf.cat = t.value;
+      route(); break; }
     case 'scanbiz': scan.biz = t.value; break;
     case 'scanfiles': scanAdd([...t.files], t.dataset.kind); t.value = ''; break;
     case 'terms': { const form = t.closest('form'); if (form) setDueFromTerms(form); break; }
