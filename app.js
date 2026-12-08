@@ -18,6 +18,7 @@ const BUSINESSES = ['Precision Tech Bench','Buzzinga Coffee'];
 // IRS standard mileage rates, in cents per mile, by the date each took effect. These are the built-in rates; the rates file kept
 // by the weekly IRS check (irs-mileage-rates.json) replaces them when it has newer ones. The IRS has changed the rate mid-year before.
 const MILE_CATS = ['Business','Medical or moving','Charitable'];
+const MILE_PNL = 'Car and truck (standard mileage)';   // the Profit & Loss row for Business miles
 const MILE_KEY = {'Business':'business', 'Medical or moving':'medical', 'Charitable':'charity'};
 const IRS_RATES = [
   {from:'2022-01-01', business:58.5, medical:18, charity:14}, {from:'2022-07-01', business:62.5, medical:22, charity:14},
@@ -1339,6 +1340,11 @@ function pnlPeriod(from, to){
     const a = +D.amount || 0, c = D.category || 'Uncategorized'; nExp++;
     (cogsCats.includes(c) ? cogsBy : cats)[c] = ((cogsCats.includes(c) ? cogsBy : cats)[c] || 0) + a;
   }
+  let nMil = 0;   // Business miles at the IRS rate are a Schedule C car and truck expense, counted on the trip date. Medical and charitable miles are not business expenses.
+  for (const r of db.records.mileage){
+    const D = r.data, a = +D.deduction || 0; if (D.category !== 'Business' || (D.business || shopBiz()) !== shopBiz() || !inR(D.date) || !a) continue;
+    cats[MILE_PNL] = (cats[MILE_PNL] || 0) + a; nMil++;
+  }
   const sum = o => round2(Object.values(o).reduce((a,b) => a + b, 0));
   rev = round2(rev); tax = round2(tax);
   for (const c of Object.keys(revBy)) revBy[c] = round2(revBy[c]);
@@ -1346,7 +1352,7 @@ function pnlPeriod(from, to){
   if (top && off) revBy[top] = round2(revBy[top] + off);   // keep the categories adding up to the revenue total to the cent
   for (const c of Object.keys(incBy)) incBy[c] = round2(incBy[c]);
   const cogs = sum(cogsBy), opex = sum(cats), other = sum(incBy);
-  return {rev, revBy, tax, cogs, cogsBy, cats, opex, incBy, other, gross:round2(rev - cogs), net:round2(rev - cogs + other - opex), nInv, nExp, nInc};
+  return {rev, revBy, tax, cogs, cogsBy, cats, opex, incBy, other, gross:round2(rev - cogs), net:round2(rev - cogs + other - opex), nInv, nExp, nInc, nMil};
 }
 function pnlColumns(from, to){
   if (!pnl.monthly) return [{label:'Total', from, to}];
@@ -1406,9 +1412,9 @@ function fillPnl(){
   out.innerHTML = `<div class="stats"><div><b>${money(T.rev)}</b>revenue</div>${T.other ? `<div><b>${money(T.other)}</b>other income</div>` : ''}<div><b>${money(T.cogs + T.opex)}</b>expenses</div>
       <div><b style="color:${T.net < 0 ? 'var(--danger)' : 'var(--ok)'}">${money(T.net)}</b>net ${T.net < 0 ? 'loss' : 'profit'}</div><div><b>${T.rev + T.other ? (T.net / (T.rev + T.other) * 100).toFixed(1) + '%' : '-'}</b>margin</div></div>
     <div class="panel pnlwrap">${pnlTable(R)}</div>
-    <p class="meta" style="margin-top:.8rem">${plural(T.nInv, 'invoice')}${T.nInc ? ', ' + T.nInc + (T.nInc === 1 ? ' other income entry' : ' other income entries') : ''} and ${plural(T.nExp, 'expense')} in this period. ${pnl.basis === 'cash'
+    <p class="meta" style="margin-top:.8rem">${plural(T.nInv, 'invoice')}${T.nInc ? ', ' + T.nInc + (T.nInc === 1 ? ' other income entry' : ' other income entries') : ''} ${T.nMil ? ',' : ' and'} ${plural(T.nExp, 'expense')}${T.nMil ? ' and ' + plural(T.nMil, 'business trip') : ''} in this period. ${pnl.basis === 'cash'
       ? 'Cash basis: counts money actually received, on the day it was paid. A partly paid invoice counts only the paid part.'
-      : 'Accrual basis: counts each invoice on its issue date whether or not it is paid. Drafts and voided invoices are left out.'} Revenue is split by the Category on each invoice line, and sales tax is not income, so it is left out. Other income, such as a grant or stipend, is added below gross profit on the day it was received. Expenses and invoices waiting in a review queue, and expenses for other businesses, are left out.</p>`;
+      : 'Accrual basis: counts each invoice on its issue date whether or not it is paid. Drafts and voided invoices are left out.'} Revenue is split by the Category on each invoice line, and sales tax is not income, so it is left out. Other income, such as a grant or stipend, is added below gross profit on the day it was received. Business miles from Mileage are an operating expense at the IRS rate on the day of each trip; medical and charitable miles are not included. Expenses and invoices waiting in a review queue, and expenses for other businesses, are left out.</p>`;
 }
 function printPnl(){
   const R = pnlReport(); if (R.bad){ toast('The start date is after the end date.'); return; }
@@ -1613,7 +1619,7 @@ function fillMilSummary(rows){
   el.innerHTML = rows.length ? `<div class="panel pnlwrap" style="margin-bottom:1rem"><table class="pnl"><thead><tr><th>Totals by category</th><th>Trips</th><th>Miles</th><th>Deduction</th></tr></thead><tbody>
       ${by.map(([c, b]) => `<tr><td>${h(c)}</td><td>${b.n}</td><td>${round2(b.miles).toLocaleString('en-US')}</td><td>${money(b.ded)}</td></tr>`).join('')}
       <tr class="total"><td>All shown</td><td>${rows.length}</td><td>${round2(miles).toLocaleString('en-US')}</td><td>${money(ded)}</td></tr></tbody></table>
-      <p class="meta" style="margin:.5rem .6rem">Only Business miles are a Schedule C car and truck deduction. Medical and charitable miles are itemized deductions with their own limits. Keep this log, and have your CPA confirm how it is used.</p></div>` : '';
+      <p class="meta" style="margin:.5rem .6rem">Business miles also appear on the Profit &amp; Loss report as Car and truck (standard mileage). Medical and charitable miles are itemized deductions with their own limits and are not included there. Keep this log, and have your CPA confirm how it is used.</p></div>` : '';
 }
 function milCsv(){
   const rows = listRows('mileage').sort((a, b) => String(a.data.date || '').localeCompare(String(b.data.date || '')) || a.no - b.no);
